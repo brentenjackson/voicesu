@@ -54,7 +54,7 @@ function newCursor() { return { backness: 0.5, height: 0.5, strength: 0 }; }
 // ---------------------------------------------------------------- processing back end
 
 const BACKEND_KEY = 'voicesu.backend';
-const BACKEND_LABELS = { js: 'JavaScript', wasm: 'WebAssembly' };
+const BACKEND_LABELS = { js: 'JavaScript', wasm: 'WebAssembly', go: 'Go server', python: 'Python server' };
 
 // Compiled once here; the analysis worker instantiates its own copy.
 const dspLoaded = compileDsp().then((module) => {
@@ -64,6 +64,13 @@ const dspLoaded = compileDsp().then((module) => {
   $('backendNote').textContent = `WebAssembly unavailable: ${err.message}`;
   if (tracker.backend === 'wasm') setBackend('js');
 });
+
+// Server back ends default to localhost (js/engines/remote.js); `?go=ws://host:port`
+// and `?python=...` point the page at servers elsewhere, e.g. on another machine.
+const params = new URLSearchParams(location.search);
+for (const name of ['go', 'python']) {
+  if (params.get(name)) tracker.servers[name] = params.get(name);
+}
 
 function setBackend(backend) {
   $('backend').value = backend;
@@ -290,7 +297,8 @@ function updateReadouts(state, active) {
   $('f0').textContent = state.voiced && state.f0 ? `${Math.round(state.f0)} Hz` : '—';
   $('clarity').textContent = state.clarity ? state.clarity.toFixed(2) : '—';
   $('analysisMs').textContent = running && state.analysisMs
-    ? `${state.analysisMs.toFixed(3)} ms (${BACKEND_LABELS[state.backend]})`
+    ? `${state.analysisMs.toFixed(3)} ms (${BACKEND_LABELS[state.backend]}` +
+      `${state.backend === 'go' || state.backend === 'python' ? ', round trip' : ''})`
     : '—';
   $('level').style.width = `${Math.min(100, (state.rms / 0.12) * 100)}%`;
   $('voiceDot').classList.toggle('on', !!state.voiced);
@@ -377,6 +385,9 @@ $('smooth').addEventListener('input', (e) => {
 });
 
 window.addEventListener('resize', () => { chart.resize(); scope.resize(); });
+
+// Read-only timing statistics for the benchmark and browser tests (test/bench-servers.sh).
+window.voicesuStats = () => tracker.timeStats();
 
 buildEngineRows();
 renderEngines();
