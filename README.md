@@ -70,13 +70,18 @@ Click **Start microphone**, then calibrate (see below).
    get `start(stream)` when the mic starts.
 
    **Processing back end.** The per-frame work (the voicing gate's pitch
-   detector, LPC, root finding) runs either as plain JavaScript or as
-   WebAssembly, picked under Engines → Processing and switchable while
-   listening. The WebAssembly build (`wasm/src/lib.rs`, Rust) is a
-   line-for-line port of `js/dsp.js`: no allocation, no bindings, 32 KB. Both
-   give the same formants to within 1e-11 Hz, so everything measured on one
-   holds for the other. The panel shows the analysis time per frame for
-   whichever is running.
+   detector, LPC, root finding) runs in one of four places, picked under
+   Engines → Processing and switchable while listening:
+   - **JavaScript**, the original code;
+   - **WebAssembly** (`wasm/src/lib.rs`, a line-for-line Rust port of
+     `js/dsp.js`, 32 KB);
+   - **a Go or Python server** (`server/`), which the worker streams frames to
+     over a WebSocket.
+
+   All four give the same formants to within 1e-8 Hz, so everything measured
+   on one holds for the others. The panel shows the time per frame for
+   whichever is running: the analysis, or a server's round trip. How they
+   compare is in [`docs/backend-comparison.md`](docs/backend-comparison.md).
 5. **Mapping** — F1 and F2 go to the Bark scale, then:
    - **height** (close↔open) from `Bark(F1)`
    - **backness** (front↔back) from `Bark(F2) − Bark(F1)`
@@ -152,6 +157,8 @@ npm run test:e2e   # drives the real page in headless Chrome
 test/w2v2-bench.sh # times the wav2vec 2.0 graph in headless Chrome
 node test/bench-backends.mjs   # JavaScript vs WebAssembly per frame, in Node
 test/bench-backends.sh         # the same, in a headless Chrome worker
+node test/bench-servers.mjs    # all four back ends: parity, compute, round trip, CPU
+test/bench-browser.sh          # all four back ends live in the page
 npm run build:wasm # rebuild wasm/formants.wasm (needs Rust and the wasm32 target)
 ```
 
@@ -199,6 +206,9 @@ cleanly if no Chrome is installed.
 | `js/engines/w2v2*.js` | wav2vec 2.0 engine: its 16 kHz capture worklet and the onnxruntime-web worker |
 | `js/engines/wasm.js` | WebAssembly back end: loads `wasm/formants.wasm`, and an LPC engine that runs on it |
 | `wasm/` | Rust source of the per-frame pipeline, and the built `formants.wasm` |
+| `js/engines/remote.js` | Server back ends: the WebSocket client, and an LPC engine fed by a server |
+| `server/` | The Go and Python servers, with their own README |
+| `docs/backend-comparison.md` | All four back ends compared: accuracy, speed, cost, deployment |
 | `js/pilot.js` | Pilot mode: logs per-frame engine F1/F2 and pitch (never audio) for the classmate study |
 | `models/` | Exported by the research code: `mfcc_readout.json`, `w2v2_probe.json`, `w2v2_probe.onnx` (not in git) |
 | `test/` | Unit tests, plus the CDP browser harness and its fixtures |

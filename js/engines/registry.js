@@ -7,8 +7,8 @@
 //                  Runs on the main thread, so URLs are relative to the page.
 //                  If it throws, the toggle shows disabled with `unavailable`.
 //   create(sr, assets, dsp)    build it at the analysis rate, given load()'s
-//                  result and the processing back end (a WasmDsp, or null
-//                  for plain JavaScript)
+//                  result and the processing back end (a WasmDsp, a
+//                  RemoteDsp for a server, or null for plain JavaScript)
 //   setSmoothing(engine, k)    optional: apply the "Formant smoothing" slider
 //   ownAudio       true for engines with async start(mediaStream)/stop()
 //
@@ -20,6 +20,7 @@
 
 import { LpcEngine } from './lpc.js';
 import { WasmLpcEngine } from './wasm.js';
+import { RemoteLpcEngine } from './remote.js';
 import { MfccEngine } from './readout.js';
 import { MFCC_DEFAULTS } from '../mfcc.js';
 
@@ -28,7 +29,10 @@ export const ENGINES = [
     name: 'lpc',
     label: 'LPC',
     defaultOn: true,
-    create: (sr, assets, dsp) => (dsp ? new WasmLpcEngine(sr, dsp) : new LpcEngine(sr)),
+    create: (sr, assets, dsp) => {
+      if (dsp?.kind === 'remote') return new RemoteLpcEngine(sr);
+      return dsp ? new WasmLpcEngine(sr, dsp) : new LpcEngine(sr);
+    },
     setSmoothing: (engine, k) => { engine.smoothing = k; },
   },
   {

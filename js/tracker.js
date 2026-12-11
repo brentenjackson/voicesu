@@ -13,11 +13,14 @@
 // Engines with their own audio (`ownAudio` in the registry) always live on
 // this thread: start(stream) needs the MediaStream, which a worker can't hold.
 //
-// Either path runs the per-frame pipeline (voicing and LPC) on one of two back
-// ends: plain JavaScript, or the WebAssembly build in wasm/ (`backend`).
+// The per-frame pipeline (voicing and LPC) runs on one of four back ends
+// (`backend`): plain JavaScript, the WebAssembly build in wasm/, or the Go or
+// Python server in server/, which the worker streams frames to. The fallback
+// path offers only the first two.
 
 import { defaultLpcOrder } from './engines/lpc.js';
 import { WasmDsp } from './engines/wasm.js';
+import { SERVER_URLS } from './engines/remote.js';
 import { Analyzer } from './analysis.js';
 import {
   FRAME, TARGET_SR, HOP_SECONDS, HIGHPASS_HZ, analysisRate, lowpassHz,
@@ -49,9 +52,12 @@ export class VowelTracker {
     this.local = null;    // Analyzer on this thread
     this.own = new Map(); // ownAudio engines started (or starting), by name
 
-    this.backend = 'js';  // wanted: 'js' or 'wasm'
+    this.backend = 'js';  // wanted: 'js', 'wasm', 'go' or 'python'
     this.dspModule = null; // compiled WebAssembly module, for 'wasm'
-    this.times = [];      // recent per-frame analysis times, ms
+    this.servers = { ...SERVER_URLS }; // where the server back ends listen
+    this.times = [];      // recent per-frame times (analysis, or round trip), ms
+    this.stamps = [];     // when each of those frames' results arrived
+    this.serverTimes = []; // recent server-side compute times, µs
 
     this.state = emptyState();
     this.onFrame = null;        // (state) after every analysis frame
@@ -67,6 +73,8 @@ export class VowelTracker {
     if (backend && backend !== this.backend) {
       this.backend = backend;
       this.times = [];
+      this.stamps = [];
+      this.serverTimes = [];
       if (this.running && this.worker) this.worker.postMessage({ type: 'configure', backend });
       else if (this.running) this.rebuildLocal();
     }
@@ -162,7 +170,9 @@ export class VowelTracker {
   async rebuildLocal() {
     let dsp = null;
     let note = '';
-    if (this.backend === 'wasm') {
+    if (this.backend !== 'js' && this.backend !== 'wasm') {
+      note = 'server back ends need the AudioWorklet path; using JavaScript';
+    } else if (this.backend === 'wasm') {
       try {
         dsp = await WasmDsp.create(this.dspModule);
       } catch (err) {
@@ -222,6 +232,7 @@ export class VowelTracker {
       port: channel.port2,
       backend: this.backend,
       dspModule: this.dspModule,
+      servers: this.servers,
     }, [channel.port2]);
 
     const { errors, backend } = await ready;
@@ -280,6 +291,8 @@ export class VowelTracker {
     if (!this.running) return;
     if (msg.type === 'backend') {
       this.times = [];
+      this.stamps = [];
+      this.serverTimes = [];
       this.reportBackend(msg.backend, msg.errors);
       return;
     }
@@ -287,7 +300,14 @@ export class VowelTracker {
     const { voicing, results } = msg;
     // ownAudio engines see the same frame and voicing the worker's engines did.
     if (msg.frame) Object.assign(results, this.local.run(msg.frame, voicing));
-    if (msg.backend === this.state.backend) this.time(msg.ms);
+    if (msg.backend === this.state.backend) {
+      this.time(msg.ms);
+      if (msg.serverUs !== undefined) {
+        this.serverTimes.push(msg.serverUs);
+        if (this.serverTimes.length > 120) this.serverTimes.shift();
+      }
+      this.state.dropped = msg.dropped ?? 0;
+    }
     this.ingest(voicing, results);
   }
 
@@ -304,8 +324,30 @@ export class VowelTracker {
   /** Mean analysis time over the last 120 frames (about 2 s), for the readout. */
   time(ms) {
     this.times.push(ms);
-    if (this.times.length > 120) this.times.shift();
+    this.stamps.push(performance.now());
+    if (this.times.length > 120) { this.times.shift(); this.stamps.shift(); }
     this.state.analysisMs = this.times.reduce((a, b) => a + b, 0) / this.times.length;
+  }
+
+  /**
+   * The last ~2 s on the running back end: per-frame time (local analysis, or
+   * the round trip to a server) and the server's own compute, as medians and
+   * 95th percentiles, plus frames skipped because a server fell behind.
+   */
+  timeStats() {
+    const pct = (xs, q) => {
+      if (!xs.length) return 0;
+      const s = [...xs].sort((a, b) => a - b);
+      return s[Math.min(s.length - 1, Math.floor(q * s.length))];
+    };
+    return {
+      backend: this.state.backend, frames: this.times.length,
+      msP50: pct(this.times, 0.5), msP95: pct(this.times, 0.95),
+      serverUsP50: pct(this.serverTimes, 0.5), serverUsP95: pct(this.serverTimes, 0.95),
+      updatesPerSec: this.stamps.length > 1
+        ? ((this.stamps.length - 1) * 1000) / (this.stamps.at(-1) - this.stamps[0]) : 0,
+      dropped: this.state.dropped ?? 0,
+    };
   }
 
   /** Fold one analysis frame into `state`, whichever path produced it. */

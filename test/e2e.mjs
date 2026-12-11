@@ -464,6 +464,38 @@ check(afterSwitch.length >= 8, `still tracking after the switch (${afterSwitch.l
 console.log('\nErrors:');
 checkErrors();
 
+// ------------------------------------------------------------ 7. server back ends
+
+console.log('\nRun 7: per-frame pipeline on the Go and Python servers\n');
+for (const [name, label, url] of [['go', 'Go server', 'ws://localhost:8090'], ['python', 'Python server', 'ws://localhost:8091']]) {
+  const up = await new Promise((resolve) => {
+    const ws = new WebSocket(url);
+    ws.onopen = () => { ws.close(); resolve(true); };
+    ws.onerror = () => resolve(false);
+  });
+  if (!up) {
+    console.log(`SKIP  ${label} not running at ${url} (test/e2e.sh starts it when Go / server/python/.venv exist)`);
+    continue;
+  }
+  await load();
+  await setSelect('backend', name);
+  await startMic(/in a worker/);
+  await waitFor(`/${label}/.test(document.getElementById('analysisMs').textContent)`, 8000);
+  const readout = await evaluate(`document.getElementById('analysisMs').textContent`);
+  check(new RegExp(label).test(readout), `readout names the ${label}: ${readout}`);
+  const run7 = await sample(30, 300);
+  console.log(`\nTracking (${label}):`);
+  checkTracking(run7);
+  const stats = await evaluate('window.voicesuStats()');
+  console.log(`      round trip p50 ${stats.msP50.toFixed(2)} ms, p95 ${stats.msP95.toFixed(2)} ms; ` +
+    `server compute p50 ${stats.serverUsP50.toFixed(0)} µs; ${stats.dropped} frames skipped`);
+  console.log('\nErrors:');
+  checkErrors();
+  await setSelect('backend', 'js');
+  await evaluate(`document.getElementById('toggle').click()`); // stop the mic before the next load
+  await sleep(500);
+}
+
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed');
 ws.close();
 process.exit(failures ? 1 : 0);
